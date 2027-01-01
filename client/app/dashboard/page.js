@@ -3,12 +3,20 @@
 import { useState, useEffect } from 'react';
 import { useUser } from '@clerk/nextjs';
 import { useRouter } from 'next/navigation';
+import { createUserBin, loadBins } from '@/lib/bins';
 
 export default function Dashboard() {
   const { user, isLoaded } = useUser();
+  if (!isLoaded || !user) return <div className="p-8">Loading...</div>;
+  return <UserBins key={user.id} user={user} />;
+}
+
+function UserBins({ user }) {
   const router = useRouter();
   const [bins, setBins] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [createFailed, setCreateFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
 
@@ -22,55 +30,44 @@ export default function Dashboard() {
     }
   };
 
-
-  const fetchBins = async () => {
-    if (!user?.id) return;
-    
-    setLoading(true);
-    try {
-      const response = await fetch(`https://webhook-tester-production-5c77.up.railway.app/bin/user/${user.id}`);
-      const data = await response.json();
-      setBins(data);
-    } catch (error) {
-      console.error('Error fetching bins:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-  
-
   useEffect(() => {
-    if (isLoaded && user) {
-      fetchBins();
-    }
-  }, [isLoaded, user]);
-
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setLoadFailed(false);
+    loadBins(user, signal)
+      .then(data => {
+        if (!signal.aborted) setBins(data);
+      })
+      .catch(() => {
+        if (!signal.aborted) setLoadFailed(true);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [user]);
 
   const createBin = async () => {
-    if (!user?.id) return;
-    
     setCreating(true);
+    setCreateFailed(false);
     try {
-      const response = await fetch('https://webhook-tester-production-5c77.up.railway.app/bin/create', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ clerkId: user.id }),
-      });
-      
-      if (response.ok) {
-        await fetchBins();
-      }
-    } catch (error) {
-      console.error('Error creating bin:', error);
+      const bin = await createUserBin(user.id);
+      setBins(current => [...current, bin]);
+    } catch {
+      setCreateFailed(true);
     } finally {
       setCreating(false);
     }
   };
 
-  if (!isLoaded) {
-    return <div className="p-8">Loading...</div>;
+  if (loadFailed) {
+    return (
+      <div className="p-8" role="alert">
+        Could not load your bins.{' '}
+        <button className="underline" onClick={() => window.location.reload()}>Try again</button>
+      </div>
+    );
   }
 
   return (
@@ -91,13 +88,14 @@ export default function Dashboard() {
           </div>
           <button
             onClick={createBin}
-            disabled={creating}
+            disabled={loading || creating}
             className="inline-flex items-center justify-center gap-2 bg-gray-900 text-white px-6 py-3 rounded-xl text-sm font-semibold hover:bg-black disabled:opacity-60 transition-colors"
           >
             {creating ? 'Creating...' : 'Create new bin'}
           </button>
         </header>
 
+        {createFailed && <p role="alert">Could not create a bin. Please try again.</p>}
         {loading ? (
           <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-12 text-center">
             <p className="text-gray-600">Loading your bins...</p>
@@ -108,7 +106,7 @@ export default function Dashboard() {
             <p className="text-gray-600">Create your first bin to start capturing webhook payloads.</p>
             <button
               onClick={createBin}
-              disabled={creating}
+              disabled={loading || creating}
               className="inline-flex items-center justify-center bg-blue-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
             >
               {creating ? 'Creating...' : 'Create your first bin'}
